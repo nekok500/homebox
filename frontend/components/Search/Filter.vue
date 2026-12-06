@@ -22,7 +22,7 @@
           class="flex cursor-pointer justify-between px-4 py-2 text-sm hover:bg-accent hover:text-accent-foreground"
         >
           <div>
-            <span>{{ v.name }}</span>
+            <span>{{ $t(v.name) }}</span>
             <span v-if="v.treeString && v.treeString !== v.name" class="ml-auto text-xs">{{ v.treeString }}</span>
           </div>
           <Checkbox
@@ -38,7 +38,7 @@
           class="flex cursor-pointer justify-between px-4 py-2 text-sm hover:bg-accent hover:text-accent-foreground"
         >
           <div>
-            <div>{{ v.name }}</div>
+            <div>{{ $t(v.name) }}</div>
             <div v-if="v.treeString && v.treeString !== v.name" class="ml-auto text-xs">
               {{ v.treeString }}
             </div>

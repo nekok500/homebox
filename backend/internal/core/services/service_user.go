@@ -19,7 +19,13 @@ import (
 )
 
 var (
-	oneWeek                   = time.Hour * 24 * 7
+	oneWeek = time.Hour * 24 * 7
+	// defaultAPIKeyTTL bounds the lifetime of an API key created without an
+	// explicit expiry. A password change revokes sessions but deliberately
+	// leaves API keys alone (matching how API credentials behave elsewhere),
+	// so without a default TTL a leaked key would stay valid for the life of
+	// the account. Callers that need a longer-lived key pass ExpiresAt.
+	defaultAPIKeyTTL          = time.Hour * 24 * 30
 	passwordResetTokenTTL     = time.Hour
 	ErrorInvalidLogin         = errors.New("invalid username or password")
 	ErrorInvalidToken         = errors.New("invalid token")
@@ -184,9 +190,32 @@ func (svc *UserService) RegisterUser(ctx context.Context, data UserRegistration,
 		IsOwner:        creatingGroup,
 	}
 
+	// Claim an invitation use before the user and membership are committed. The
+	// guarded decrement is atomic, so concurrent registrations racing on the same
+	// token can't all pass the Uses check above and oversubscribe it; losers fail
+	// here without creating anything. The use is handed back if creation fails.
+	if token.ID != uuid.Nil {
+		decCtx, decSpan := entityServiceTracer().Start(ctx, "service.UserService.RegisterUser.decrementInvitation")
+		log.Debug().Msg("decrementing invitation token")
+		err = svc.repos.Groups.InvitationDecrement(decCtx, token.ID)
+		if err != nil {
+			recordServiceSpanError(decSpan, err)
+			decSpan.End()
+			recordServiceSpanError(span, err)
+			log.Err(err).Msg("Failed to update invitation token")
+			return repo.UserOut{}, err
+		}
+		decSpan.End()
+	}
+
 	usr, err := svc.repos.Users.Create(ctx, usrCreate)
 	if err != nil {
 		recordServiceSpanError(span, err)
+		if token.ID != uuid.Nil {
+			if refundErr := svc.repos.Groups.InvitationRefund(context.WithoutCancel(ctx), token.ID); refundErr != nil {
+				log.Err(refundErr).Msg("Failed to refund invitation token use")
+			}
+		}
 		return repo.UserOut{}, err
 	}
 	span.SetAttributes(attribute.String("user.id", usr.ID.String()))
@@ -236,21 +265,6 @@ func (svc *UserService) RegisterUser(ctx context.Context, data UserRegistration,
 			attribute.Int("locations.created.count", locsCreated),
 		)
 		bootstrapSpan.End()
-	}
-
-	// Decrement the invitation token if it was used.
-	if token.ID != uuid.Nil {
-		decCtx, decSpan := entityServiceTracer().Start(ctx, "service.UserService.RegisterUser.decrementInvitation")
-		log.Debug().Msg("decrementing invitation token")
-		err = svc.repos.Groups.InvitationDecrement(decCtx, token.ID)
-		if err != nil {
-			recordServiceSpanError(decSpan, err)
-			decSpan.End()
-			recordServiceSpanError(span, err)
-			log.Err(err).Msg("Failed to update invitation token")
-			return repo.UserOut{}, err
-		}
-		decSpan.End()
 	}
 
 	return usr, nil
@@ -849,8 +863,18 @@ func (svc *UserService) CreateAPIKey(ctx context.Context, userID uuid.UUID, in r
 		))
 	defer span.End()
 
+	expiresAt := in.ExpiresAt
+	if expiresAt == nil {
+		defaulted := time.Now().Add(defaultAPIKeyTTL)
+		expiresAt = &defaulted
+	}
+	span.SetAttributes(
+		attribute.Bool("api_key.expiration.defaulted", in.ExpiresAt == nil),
+		attribute.String("api_key.expires_at", expiresAt.Format(time.RFC3339)),
+	)
+
 	token := hasher.GenerateAPIKeyCtx(ctx)
-	out, err := svc.repos.APIKeys.Create(ctx, userID, in.Name, token.Hash, in.ExpiresAt)
+	out, err := svc.repos.APIKeys.Create(ctx, userID, in.Name, token.Hash, expiresAt)
 	if err != nil {
 		recordServiceSpanError(span, err)
 		return repo.APIKeyCreatedOut{}, err
