@@ -1,0 +1,37 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "forkProcessing": "enabled",
+  "baseBranchPatterns": ["nekok500/personal/main"],
+  "enabledManagers": ["custom.regex"],
+  "automerge": false,
+  "ignoreUnstable": true,
+  "prConcurrentLimit": 1,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track published upstream Homebox releases, not branch HEAD",
+      "managerFilePatterns": ["/^\\.github/upstream-release\\.json$/"],
+      "matchStrings": ["\"version\"\\s*:\\s*\"(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)\""],
+      "depNameTemplate": "sysadminsmedia/homebox",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["sysadminsmedia/homebox"],
+      "allowedVersions": "/^v[0-9]+\\.[0-9]+\\.[0-9]+$/",
+      "branchTopic": "upstream-homebox-{{replace '^v' '' newVersion}}",
+      "rebaseWhen": "never",
+      "draftPR": true,
+      "commitMessageTopic": "upstream Homebox",
+      "prBodyNotes": [
+        "This version-only PR is a request to integrate an upstream release. The upstream-sync automation must add the actual release commits before this PR can be merged.",
+        "Keep the PR in draft until integration and Personal checks pass. Use Create a merge commit, never squash/rebase, to retain upstream ancestry.",
+        "After integration this branch is deliberately modified by a different author, so Renovate must not overwrite it. Request a fresh PR for a newer release; do not request a Renovate rebase of an integrated branch."
+      ]
+    }
+  ]
+}

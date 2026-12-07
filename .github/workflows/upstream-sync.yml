@@ -1,0 +1,73 @@
+name: Integrate Renovate upstream release
+
+on:
+  workflow_run:
+    workflows: ["Personal checks"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: "Open Renovate upstream-release PR number to retry"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: upstream-homebox-integration
+  cancel-in-progress: false
+
+jobs:
+  integrate:
+    if: >-
+      github.repository == 'nekok500/homebox' &&
+      github.ref == 'refs/heads/nekok500/personal/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'renovate/upstream-homebox-')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Put the App private key in this environment, not repository-wide secrets.
+    # Restrict its deployment branches to nekok500/personal/main.
+    environment: upstream-sync
+    steps:
+      - name: Checkout trusted automation only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Test trusted synchronization logic
+        run: node --test scripts/upstream-sync.test.mjs
+      - name: Require narrowly scoped GitHub App credentials
+        env:
+          APP_ID: ${{ vars.UPSTREAM_SYNC_APP_ID }}
+          PRIVATE_KEY: ${{ secrets.UPSTREAM_SYNC_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$APP_ID" ] || [ -z "$PRIVATE_KEY" ]; then
+            echo 'Configure UPSTREAM_SYNC_APP_ID and the upstream-sync environment private key. See UPSTREAM-SYNC.md.' >&2
+            exit 1
+          fi
+      - name: Create short-lived repository-scoped token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.UPSTREAM_SYNC_APP_ID }}
+          private-key: ${{ secrets.UPSTREAM_SYNC_APP_PRIVATE_KEY }}
+          owner: nekok500
+          repositories: homebox
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - name: Add actual release ancestry to the Renovate branch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: node scripts/upstream-sync.mjs --apply
+        # No upstream/PR build, install, local action, artifact or cache is run
+        # here. Candidate Git operations happen in a separate temporary repo.
+        # Exact trusted-base .github/workflows is retained before every push.
